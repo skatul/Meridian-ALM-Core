@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Deterministic bitemporal state reconstruction for Meridian ALM.
 
 use std::collections::{BTreeMap, BTreeSet};

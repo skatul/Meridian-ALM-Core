@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+while IFS=' ' read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] || [ "$remote_ref" = "refs/heads/master" ]; then
+    echo "ERROR: Direct pushes to '$remote_ref' are blocked."
+    echo "Push to a feature branch and merge via Pull Request."
+    exit 1
+  fi
+done
+
+echo "[pre-push] Running tests..."
+cargo test --locked --all-targets
+
+echo "[pre-push] Building documentation..."
+cargo doc --locked --no-deps
+

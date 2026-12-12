@@ -38,6 +38,17 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+## Contributing
+
+Install the repository hooks before making changes:
+
+```bash
+./scripts/install-hooks.sh
+git switch -c feat/my-change
+```
+
+Direct commits and pushes to `main` are blocked locally and through the branch ruleset. Use Conventional Commit messages and sign commits with `git commit -s`.
+
 ## License
 
 Apache License 2.0.
