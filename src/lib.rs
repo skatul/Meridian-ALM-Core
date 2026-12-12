@@ -29,6 +29,9 @@ pub struct BookPosition {
     pub hqla_tier: HqlaTier,
     pub encumbered: bool,
     pub source_sequence: u64,
+    pub benchmark_index: BenchmarkIndex,
+    pub booking_status: BookingStatus,
+    pub repo_terms: Option<RepoTerms>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +61,444 @@ pub struct YieldCurvePoint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct YieldCurve {
     pub points: Vec<YieldCurvePoint>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BenchmarkCurve {
+    pub currency: String,
+    pub benchmark: BenchmarkIndex,
+    pub kind: CurveKind,
+    pub points: Vec<YieldCurvePoint>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BenchmarkIndex {
+    Sofr,
+    TermSofr1M,
+    TermSofr3M,
+    TermSofr6M,
+    Estr,
+    Euribor1M,
+    Euribor3M,
+    Euribor6M,
+    Euribor12M,
+    Sonia,
+    Tona,
+    Corra,
+    Saron,
+    Aonia,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveKind {
+    Discount,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepoRolloverFrequency {
+    None,
+    Overnight,
+    Weekly,
+    MonthEnd,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookingStatus {
+    Booked,
+    Shadow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusinessDayConvention {
+    Unadjusted,
+    Following,
+    ModifiedFollowing,
+    Preceding,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusinessCalendar {
+    pub calendar_id: String,
+    pub region: String,
+    pub source: String,
+    pub valid_from: String,
+    pub valid_through: String,
+    pub weekend_iso_days: BTreeSet<u8>,
+    pub holiday_dates: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepoTerms {
+    pub rollover_frequency: RepoRolloverFrequency,
+    pub rollover_period_days: u32,
+    pub haircut_pct: f64,
+    pub business_calendar_id: Option<String>,
+    pub business_day_convention: BusinessDayConvention,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepoCashflow {
+    pub time_years: f64,
+    pub interest_amount: f64,
+    pub principal_amount: f64,
+    pub rollover: bool,
+}
+
+pub fn adjust_business_date(
+    date: &str,
+    calendar: &BusinessCalendar,
+    convention: BusinessDayConvention,
+) -> Result<String, ReplayError> {
+    let original_days = parse_iso_date(date)?;
+    validate_business_calendar(calendar)?;
+    let valid_from = parse_iso_date(&calendar.valid_from)?;
+    let valid_through = parse_iso_date(&calendar.valid_through)?;
+    if original_days < valid_from || original_days > valid_through {
+        return Err(ReplayError {
+            event_id: calendar.calendar_id.clone(),
+            reason: format!("date {date} is outside calendar coverage"),
+        });
+    }
+    if convention == BusinessDayConvention::Unadjusted || is_business_day(original_days, calendar)?
+    {
+        return Ok(date.to_owned());
+    }
+    let direction = if convention == BusinessDayConvention::Preceding {
+        -1
+    } else {
+        1
+    };
+    let adjusted = find_business_day(original_days, direction, calendar)?;
+    if convention == BusinessDayConvention::ModifiedFollowing
+        && direction == 1
+        && civil_from_days(adjusted).1 != civil_from_days(original_days).1
+    {
+        return Ok(format_iso_date(find_business_day(
+            original_days,
+            -1,
+            calendar,
+        )?));
+    }
+    Ok(format_iso_date(adjusted))
+}
+
+fn find_business_day(
+    original_days: i64,
+    direction: i64,
+    calendar: &BusinessCalendar,
+) -> Result<i64, ReplayError> {
+    for offset in 1..=370 {
+        let candidate = original_days + direction * offset;
+        if is_business_day(candidate, calendar)? {
+            return Ok(candidate);
+        }
+    }
+    Err(ReplayError {
+        event_id: calendar.calendar_id.clone(),
+        reason: "no business date found within one year".to_owned(),
+    })
+}
+
+fn is_business_day(days: i64, calendar: &BusinessCalendar) -> Result<bool, ReplayError> {
+    let date = format_iso_date(days);
+    if date < calendar.valid_from || date > calendar.valid_through {
+        return Err(ReplayError {
+            event_id: calendar.calendar_id.clone(),
+            reason: format!("date {date} is outside calendar coverage"),
+        });
+    }
+    let iso_weekday = (days + 3).rem_euclid(7) as u8 + 1;
+    Ok(
+        !calendar.weekend_iso_days.contains(&iso_weekday)
+            && !calendar.holiday_dates.contains(&date),
+    )
+}
+
+fn parse_iso_date(date: &str) -> Result<i64, ReplayError> {
+    let parts = date
+        .split('-')
+        .map(str::parse::<i64>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ReplayError {
+            event_id: date.to_owned(),
+            reason: "date must use YYYY-MM-DD format".to_owned(),
+        })?;
+    if parts.len() != 3 || date.len() != 10 {
+        return Err(ReplayError {
+            event_id: date.to_owned(),
+            reason: "date must use YYYY-MM-DD format".to_owned(),
+        });
+    }
+    let days = days_from_civil(parts[0], parts[1], parts[2]);
+    if format_iso_date(days) != date {
+        return Err(ReplayError {
+            event_id: date.to_owned(),
+            reason: "invalid calendar date".to_owned(),
+        });
+    }
+    Ok(days)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - if month <= 2 { 1 } else { 0 };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += if month <= 2 { 1 } else { 0 };
+    (year, month, day)
+}
+
+fn format_iso_date(days: i64) -> String {
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn validate_business_calendar(calendar: &BusinessCalendar) -> Result<(), ReplayError> {
+    let invalid = |reason: &str| ReplayError {
+        event_id: calendar.calendar_id.clone(),
+        reason: reason.to_owned(),
+    };
+    if calendar.calendar_id.trim().is_empty()
+        || calendar.region.trim().is_empty()
+        || calendar.source.trim().is_empty()
+        || calendar
+            .weekend_iso_days
+            .iter()
+            .any(|day| !(1..=7).contains(day))
+        || calendar.weekend_iso_days.len() == 7
+    {
+        return Err(invalid("invalid business calendar"));
+    }
+    let valid_from = parse_iso_date(&calendar.valid_from)?;
+    let valid_through = parse_iso_date(&calendar.valid_through)?;
+    if valid_through < valid_from
+        || calendar.holiday_dates.iter().any(|holiday| {
+            parse_iso_date(holiday)
+                .map(|day| day < valid_from || day > valid_through)
+                .unwrap_or(true)
+        })
+    {
+        return Err(invalid("invalid business calendar coverage"));
+    }
+    Ok(())
+}
+
+pub fn interpolate_curve_rate(
+    curve: &BenchmarkCurve,
+    target_years: f64,
+) -> Result<f64, ReplayError> {
+    validate_curve(&YieldCurve {
+        points: curve.points.clone(),
+    })?;
+    if !target_years.is_finite() || target_years < 0.0 {
+        return Err(ReplayError {
+            event_id: format!("{:?}", curve.benchmark),
+            reason: "target tenor must be finite and non-negative".to_owned(),
+        });
+    }
+
+    if target_years <= curve.points[0].years {
+        return Ok(curve.points[0].rate_pct);
+    }
+    if target_years >= curve.points[curve.points.len() - 1].years {
+        return Ok(curve.points[curve.points.len() - 1].rate_pct);
+    }
+    for pair in curve.points.windows(2) {
+        if target_years <= pair[1].years {
+            let weight = (target_years - pair[0].years) / (pair[1].years - pair[0].years);
+            return Ok(pair[0].rate_pct + weight * (pair[1].rate_pct - pair[0].rate_pct));
+        }
+    }
+    unreachable!("target tenor is bounded by the validated curve endpoints")
+}
+
+pub fn project_repo_cashflows(
+    notional: f64,
+    annual_rate_pct: f64,
+    spread_bps: f64,
+    maturity_years: f64,
+    terms: &RepoTerms,
+) -> Result<Vec<RepoCashflow>, ReplayError> {
+    if terms.business_calendar_id.is_some() {
+        return Err(ReplayError {
+            event_id: "repo".to_owned(),
+            reason: "use project_repo_cashflows_with_calendar for calendar-aware terms".to_owned(),
+        });
+    }
+    if !notional.is_finite()
+        || notional < 0.0
+        || !annual_rate_pct.is_finite()
+        || !spread_bps.is_finite()
+        || !maturity_years.is_finite()
+        || maturity_years <= 0.0
+        || !(0.0..=100.0).contains(&terms.haircut_pct)
+    {
+        return Err(ReplayError {
+            event_id: "repo".to_owned(),
+            reason: "invalid repo projection inputs".to_owned(),
+        });
+    }
+
+    let period_days = match terms.rollover_frequency {
+        RepoRolloverFrequency::None => (maturity_years * 365.0).ceil() as u32,
+        RepoRolloverFrequency::Overnight => 1,
+        RepoRolloverFrequency::Weekly => 7,
+        RepoRolloverFrequency::MonthEnd | RepoRolloverFrequency::Custom => {
+            terms.rollover_period_days
+        }
+    };
+    if period_days == 0 {
+        return Err(ReplayError {
+            event_id: "repo".to_owned(),
+            reason: "rollover period must be positive".to_owned(),
+        });
+    }
+
+    let total_days = (maturity_years * 365.0).ceil() as u32;
+    let annual_rate = (annual_rate_pct + spread_bps / 100.0) / 100.0;
+    let mut flows = Vec::new();
+    let mut elapsed_days = 0;
+    while elapsed_days < total_days {
+        let period = period_days.min(total_days - elapsed_days);
+        elapsed_days += period;
+        let is_final = elapsed_days >= total_days;
+        flows.push(RepoCashflow {
+            time_years: elapsed_days as f64 / 365.0,
+            interest_amount: notional * annual_rate * period as f64 / 360.0,
+            principal_amount: if is_final { notional } else { 0.0 },
+            rollover: !is_final,
+        });
+    }
+    Ok(flows)
+}
+
+pub fn project_repo_cashflows_with_calendar(
+    notional: f64,
+    annual_rate_pct: f64,
+    spread_bps: f64,
+    start_date: &str,
+    maturity_date: &str,
+    terms: &RepoTerms,
+    calendar: &BusinessCalendar,
+) -> Result<Vec<RepoCashflow>, ReplayError> {
+    let error = |reason: &str| ReplayError {
+        event_id: "repo".to_owned(),
+        reason: reason.to_owned(),
+    };
+    if !notional.is_finite()
+        || notional < 0.0
+        || !annual_rate_pct.is_finite()
+        || !spread_bps.is_finite()
+        || !(0.0..100.0).contains(&terms.haircut_pct)
+    {
+        return Err(error("invalid repo projection inputs"));
+    }
+    if terms.business_calendar_id.as_deref() != Some(calendar.calendar_id.as_str()) {
+        return Err(error(
+            "repo terms must reference the supplied business calendar",
+        ));
+    }
+
+    let raw_start = parse_iso_date(start_date)?;
+    let raw_maturity = parse_iso_date(maturity_date)?;
+    let start = parse_iso_date(&adjust_business_date(
+        start_date,
+        calendar,
+        terms.business_day_convention,
+    )?)?;
+    let maturity = parse_iso_date(&adjust_business_date(
+        maturity_date,
+        calendar,
+        terms.business_day_convention,
+    )?)?;
+    if raw_maturity <= raw_start || maturity <= start {
+        return Err(error("maturity date must be after start date"));
+    }
+
+    let mut flows = Vec::new();
+    let annual_rate = (annual_rate_pct + spread_bps / 100.0) / 100.0;
+    let mut period_start = start;
+    let mut schedule_date = start;
+    while period_start < maturity {
+        let rolled_date = match terms.rollover_frequency {
+            RepoRolloverFrequency::None => raw_maturity,
+            RepoRolloverFrequency::Overnight => schedule_date + 1,
+            RepoRolloverFrequency::Weekly => schedule_date + 7,
+            RepoRolloverFrequency::Custom => {
+                if terms.rollover_period_days == 0 {
+                    return Err(error("rollover period must be positive"));
+                }
+                schedule_date + i64::from(terms.rollover_period_days)
+            }
+            RepoRolloverFrequency::MonthEnd => next_month_end(schedule_date),
+        };
+        schedule_date = rolled_date;
+        let period_end = if rolled_date < raw_maturity {
+            let adjusted = parse_iso_date(&adjust_business_date(
+                &format_iso_date(rolled_date),
+                calendar,
+                terms.business_day_convention,
+            )?)?;
+            adjusted.min(maturity)
+        } else {
+            maturity
+        };
+        if period_end <= period_start && period_end < maturity {
+            continue;
+        }
+        let period_days = period_end - period_start;
+        if period_days <= 0 {
+            return Err(error(
+                "business calendar produced a non-advancing repo schedule",
+            ));
+        }
+        let final_period = period_end == maturity;
+        flows.push(RepoCashflow {
+            time_years: (period_end - start) as f64 / 365.0,
+            interest_amount: notional * annual_rate * period_days as f64 / 360.0,
+            principal_amount: if final_period { notional } else { 0.0 },
+            rollover: !final_period,
+        });
+        period_start = period_end;
+    }
+    Ok(flows)
+}
+
+fn next_month_end(days: i64) -> i64 {
+    let (year, month, _) = civil_from_days(days);
+    let first_of_next_month = if month == 12 {
+        days_from_civil(year + 1, 1, 1)
+    } else {
+        days_from_civil(year, month + 1, 1)
+    };
+    let current_month_end = first_of_next_month - 1;
+    if days < current_month_end {
+        return current_month_end;
+    }
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    days_from_civil(next_year, next_month, 1) - 1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,8 +556,11 @@ pub enum AlmEvent {
         position_id: String,
     },
     VenueUpsert(LiquidityVenue),
+    BusinessCalendarUpsert(BusinessCalendar),
     CurveUpsert {
         currency: String,
+        benchmark: BenchmarkIndex,
+        kind: CurveKind,
         curve: YieldCurve,
     },
     Correction {
@@ -139,7 +583,8 @@ pub struct EventEnvelope {
 pub struct AlmSnapshot {
     pub positions: BTreeMap<String, BookPosition>,
     pub venues: BTreeMap<String, LiquidityVenue>,
-    pub curves: BTreeMap<String, YieldCurve>,
+    pub curves: BTreeMap<(String, BenchmarkIndex), BenchmarkCurve>,
+    pub business_calendars: BTreeMap<String, BusinessCalendar>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,12 +639,26 @@ impl SnapshotDigest for DeterministicSnapshotDigest {
                 venue.source_sequence
             ));
         }
-        for (currency, curve) in &snapshot.curves {
-            encoded.push_str(&format!("|curve:{currency}:{}", curve.points.len()));
+        for ((currency, benchmark), curve) in &snapshot.curves {
+            encoded.push_str(&format!(
+                "|curve:{currency}:{benchmark:?}:{}",
+                curve.points.len()
+            ));
             for point in &curve.points {
                 encoded.push_str(&format!(
                     ":{}:{:.12}:{:.12}",
                     point.tenor, point.years, point.rate_pct
+                ));
+            }
+            for (calendar_id, calendar) in &snapshot.business_calendars {
+                encoded.push_str(&format!(
+                    "|business-calendar:{calendar_id}:{}:{}:{}:{}:{:?}:{:?}",
+                    calendar.region,
+                    calendar.source,
+                    calendar.valid_from,
+                    calendar.valid_through,
+                    calendar.weekend_iso_days,
+                    calendar.holiday_dates
                 ));
             }
         }
@@ -270,9 +729,31 @@ fn apply_event(snapshot: &mut AlmSnapshot, event: &EventEnvelope) -> Result<(), 
             validate_venue(venue)?;
             snapshot.venues.insert(venue.id.clone(), venue.clone());
         }
-        AlmEvent::CurveUpsert { currency, curve } => {
+        AlmEvent::BusinessCalendarUpsert(calendar) => {
+            validate_business_calendar(calendar).map_err(|error| ReplayError {
+                event_id: event.event_id.clone(),
+                reason: error.reason,
+            })?;
+            snapshot
+                .business_calendars
+                .insert(calendar.calendar_id.clone(), calendar.clone());
+        }
+        AlmEvent::CurveUpsert {
+            currency,
+            benchmark,
+            kind,
+            curve,
+        } => {
             validate_curve(curve)?;
-            snapshot.curves.insert(currency.clone(), curve.clone());
+            snapshot.curves.insert(
+                (currency.clone(), *benchmark),
+                BenchmarkCurve {
+                    currency: currency.clone(),
+                    benchmark: *benchmark,
+                    kind: *kind,
+                    points: curve.points.clone(),
+                },
+            );
         }
         AlmEvent::Correction { .. } => {
             return Err(ReplayError {
@@ -378,6 +859,9 @@ mod tests {
                 hqla_tier: HqlaTier::Level1,
                 encumbered: false,
                 source_sequence: sequence,
+                benchmark_index: BenchmarkIndex::Sofr,
+                booking_status: BookingStatus::Booked,
+                repo_terms: None,
             }),
         }
     }
@@ -450,5 +934,122 @@ mod tests {
             digest.digest(&coordinate(1), &snapshot),
             digest.digest(&coordinate(2), &snapshot)
         );
+    }
+
+    #[test]
+    fn benchmark_curve_interpolates_rates() {
+        let curve = BenchmarkCurve {
+            currency: "USD".to_owned(),
+            benchmark: BenchmarkIndex::Sofr,
+            kind: CurveKind::Forward,
+            points: vec![
+                YieldCurvePoint {
+                    tenor: "1M".to_owned(),
+                    years: 1.0 / 12.0,
+                    rate_pct: 4.0,
+                },
+                YieldCurvePoint {
+                    tenor: "1Y".to_owned(),
+                    years: 1.0,
+                    rate_pct: 5.0,
+                },
+            ],
+        };
+        assert!((interpolate_curve_rate(&curve, 0.5).unwrap() - 4.4545).abs() < 0.001);
+    }
+
+    #[test]
+    fn overnight_repo_rolls_until_final_principal_maturity() {
+        let terms = RepoTerms {
+            rollover_frequency: RepoRolloverFrequency::Overnight,
+            rollover_period_days: 1,
+            haircut_pct: 2.0,
+            business_calendar_id: None,
+            business_day_convention: BusinessDayConvention::Unadjusted,
+        };
+        let flows = project_repo_cashflows(100.0, 5.0, 10.0, 3.0 / 365.0, &terms).unwrap();
+        assert_eq!(flows.len(), 3);
+        assert!(flows[0].rollover);
+        assert_eq!(flows[0].principal_amount, 0.0);
+        assert!(!flows[2].rollover);
+        assert_eq!(flows[2].principal_amount, 100.0);
+    }
+
+    #[test]
+    fn business_day_adjustments_use_the_selected_regional_calendar() {
+        let us_calendar = BusinessCalendar {
+            calendar_id: "USD-NY".to_owned(),
+            region: "US-NY".to_owned(),
+            source: "test".to_owned(),
+            valid_from: "2026-01-01".to_owned(),
+            valid_through: "2026-12-31".to_owned(),
+            weekend_iso_days: BTreeSet::from([6, 7]),
+            holiday_dates: BTreeSet::from(["2026-01-19".to_owned()]),
+        };
+        let uk_calendar = BusinessCalendar {
+            calendar_id: "GBP-LON".to_owned(),
+            region: "UK-LON".to_owned(),
+            source: "test".to_owned(),
+            valid_from: "2026-01-01".to_owned(),
+            valid_through: "2026-12-31".to_owned(),
+            weekend_iso_days: BTreeSet::from([6, 7]),
+            holiday_dates: BTreeSet::new(),
+        };
+
+        assert_eq!(
+            adjust_business_date("2026-01-17", &us_calendar, BusinessDayConvention::Following,)
+                .unwrap(),
+            "2026-01-20"
+        );
+        assert_eq!(
+            adjust_business_date("2026-01-17", &uk_calendar, BusinessDayConvention::Following,)
+                .unwrap(),
+            "2026-01-19"
+        );
+        assert_eq!(
+            adjust_business_date(
+                "2026-01-31",
+                &us_calendar,
+                BusinessDayConvention::ModifiedFollowing,
+            )
+            .unwrap(),
+            "2026-01-30"
+        );
+    }
+
+    #[test]
+    fn repo_schedule_uses_calendar_holidays_for_roll_dates() {
+        let calendar = BusinessCalendar {
+            calendar_id: "USD-NY".to_owned(),
+            region: "US-NY".to_owned(),
+            source: "test".to_owned(),
+            valid_from: "2026-01-01".to_owned(),
+            valid_through: "2026-12-31".to_owned(),
+            weekend_iso_days: BTreeSet::from([6, 7]),
+            holiday_dates: BTreeSet::from(["2026-01-19".to_owned()]),
+        };
+        let terms = RepoTerms {
+            rollover_frequency: RepoRolloverFrequency::Overnight,
+            rollover_period_days: 1,
+            haircut_pct: 2.0,
+            business_calendar_id: Some("USD-NY".to_owned()),
+            business_day_convention: BusinessDayConvention::Following,
+        };
+
+        let flows = project_repo_cashflows_with_calendar(
+            100.0,
+            5.0,
+            0.0,
+            "2026-01-16",
+            "2026-01-22",
+            &terms,
+            &calendar,
+        )
+        .unwrap();
+
+        assert_eq!(flows.len(), 3);
+        assert!((flows[0].time_years - 4.0 / 365.0).abs() < f64::EPSILON);
+        assert!(flows[0].rollover);
+        assert_eq!(flows[2].principal_amount, 100.0);
     }
 }

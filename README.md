@@ -7,6 +7,8 @@ Canonical contracts and deterministic risk primitives for the Meridian ALM syste
 This repository owns:
 
 - the versioned `meridian.alm.v1` protobuf contract;
+- benchmark curve identifiers for SOFR, Term SOFR, €STR/Euribor, SONIA, TONA, CORRA, SARON, and AONIA;
+- curve interpolation and repo rollover cashflow primitives;
 - bitemporal event and snapshot types;
 - deterministic replay semantics;
 - core cashflow, curve, IRRBB, LCR/NSFR, and accounting kernels; and
@@ -17,6 +19,10 @@ It intentionally does not own Chronos storage or wire formats. Enterprise adapte
 ## Contract
 
 The canonical schema is [`proto/meridian_alm.proto`](proto/meridian_alm.proto). Changes require a compatibility review and a new protobuf package or field number when they are not wire-compatible.
+
+Benchmark observations must retain their currency, index, curve kind, as-of date, source, and fixing knowledge time. Term SOFR is distinct from overnight SOFR and must use its matching forward curve/fixing; never infer or relabel one as the other. The Rust benchmark curve API currently provides validated linear interpolation, not curve bootstrapping or a production discounting model.
+
+Repo terms distinguish fixed maturity from automatic rollover frequency (overnight, weekly, month-end, or custom tenor). `BusinessCalendar` records have a region, source, weekend definition, explicit holiday dates, and a validity window. Repo terms select the exact calendar and business-day convention; the date-aware Rust projector rejects mismatched calendars and dates outside coverage. The legacy year-based projector cannot apply a calendar and rejects calendar-bound terms. No regional holidays are bundled or inferred. Booked versus shadow status belongs to the position/event and shadow trades must be excluded from official totals unless explicitly requested.
 
 ## Replay semantics
 

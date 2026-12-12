@@ -22,6 +22,7 @@ message EventEnvelope {
     VenueUpsert venue_upsert = 12;
     CurveUpsert curve_upsert = 13;
     Correction correction = 14;
+    BusinessCalendarUpsert business_calendar_upsert = 15;
   }
 }
 
@@ -40,6 +41,8 @@ message VenueUpsert {
 message CurveUpsert {
   string currency = 1;
   repeated YieldCurvePoint points = 2;
+  BenchmarkIndex benchmark_index = 3;
+  CurveKind curve_kind = 4;
 }
 
 message Correction {
@@ -69,6 +72,10 @@ message BookPosition {
   double lcr_runoff_or_inflow_pct = 19;
   string source_ledger = 20;
   uint64 source_sequence = 21;
+  BenchmarkIndex benchmark_index = 22;
+  RepoTerms repo_terms = 23;
+  BookingStatus booking_status = 24;
+  string shadow_of_position_id = 25;
 }
 
 message LiquidityVenue {
@@ -94,16 +101,107 @@ message YieldCurvePoint {
   double rate_pct = 3;
 }
 
+message BenchmarkCurve {
+  string currency = 1;
+  BenchmarkIndex benchmark_index = 2;
+  CurveKind curve_kind = 3;
+  repeated YieldCurvePoint points = 4;
+  string as_of_date = 5;
+  string source = 6;
+}
+
+message RateFixing {
+  BenchmarkIndex benchmark_index = 1;
+  string fixing_date = 2;
+  double rate_pct = 3;
+  string source = 4;
+  int64 knowledge_time_unix_ns = 5;
+}
+
+message RepoTerms {
+  RepoRolloverFrequency rollover_frequency = 1;
+  uint32 rollover_period_days = 2;
+  string next_roll_date = 3;
+  string termination_date = 4;
+  double haircut_pct = 5;
+  string collateral_id = 6;
+  string counterparty_id = 7;
+  string business_calendar_id = 8;
+  BusinessDayConvention business_day_convention = 9;
+}
+
+message BusinessCalendar {
+  string calendar_id = 1;
+  string region = 2;
+  string source = 3;
+  string valid_from = 4;
+  string valid_through = 5;
+  repeated uint32 weekend_iso_days = 6;
+  repeated string holiday_dates = 7;
+}
+
+message BusinessCalendarUpsert {
+  BusinessCalendar calendar = 1;
+}
+
 message Snapshot {
   BitemporalCoordinate coordinate = 1;
   string snapshot_digest = 2;
   repeated BookPosition positions = 3;
   repeated LiquidityVenue venues = 4;
   map<string, YieldCurve> curves = 5;
+  map<string, BusinessCalendar> business_calendars = 6;
 }
 
 message YieldCurve {
   repeated YieldCurvePoint points = 1;
+}
+
+enum BenchmarkIndex {
+  BENCHMARK_INDEX_UNSPECIFIED = 0;
+  BENCHMARK_INDEX_SOFR = 1;
+  BENCHMARK_INDEX_TERM_SOFR_1M = 2;
+  BENCHMARK_INDEX_TERM_SOFR_3M = 3;
+  BENCHMARK_INDEX_TERM_SOFR_6M = 4;
+  BENCHMARK_INDEX_ESTR = 5;
+  BENCHMARK_INDEX_EURIBOR_1M = 6;
+  BENCHMARK_INDEX_EURIBOR_3M = 7;
+  BENCHMARK_INDEX_EURIBOR_6M = 8;
+  BENCHMARK_INDEX_EURIBOR_12M = 9;
+  BENCHMARK_INDEX_SONIA = 10;
+  BENCHMARK_INDEX_TONA = 11;
+  BENCHMARK_INDEX_CORRA = 12;
+  BENCHMARK_INDEX_SARON = 13;
+  BENCHMARK_INDEX_AONIA = 14;
+}
+
+enum CurveKind {
+  CURVE_KIND_UNSPECIFIED = 0;
+  CURVE_KIND_DISCOUNT = 1;
+  CURVE_KIND_FORWARD = 2;
+}
+
+enum RepoRolloverFrequency {
+  REPO_ROLLOVER_FREQUENCY_UNSPECIFIED = 0;
+  REPO_ROLLOVER_FREQUENCY_NONE = 1;
+  REPO_ROLLOVER_FREQUENCY_OVERNIGHT = 2;
+  REPO_ROLLOVER_FREQUENCY_WEEKLY = 3;
+  REPO_ROLLOVER_FREQUENCY_MONTH_END = 4;
+  REPO_ROLLOVER_FREQUENCY_CUSTOM = 5;
+}
+
+enum BookingStatus {
+  BOOKING_STATUS_UNSPECIFIED = 0;
+  BOOKING_STATUS_BOOKED = 1;
+  BOOKING_STATUS_SHADOW = 2;
+}
+
+enum BusinessDayConvention {
+  BUSINESS_DAY_CONVENTION_UNSPECIFIED = 0;
+  BUSINESS_DAY_CONVENTION_UNADJUSTED = 1;
+  BUSINESS_DAY_CONVENTION_FOLLOWING = 2;
+  BUSINESS_DAY_CONVENTION_MODIFIED_FOLLOWING = 3;
+  BUSINESS_DAY_CONVENTION_PRECEDING = 4;
 }
 
 enum AccountingBook {
