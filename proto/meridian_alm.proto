@@ -1,0 +1,155 @@
+syntax = "proto3";
+
+package meridian.alm.v1;
+
+message BitemporalCoordinate {
+  string as_of_date = 1;
+  int64 knowledge_time_unix_ns = 2;
+  uint64 chronos_sequence_start = 3;
+  uint64 chronos_sequence_end = 4;
+}
+
+message EventEnvelope {
+  string event_id = 1;
+  string effective_time_unix_ns = 2;
+  int64 knowledge_time_unix_ns = 3;
+  uint64 source_sequence = 4;
+  string source_system = 5;
+  oneof payload {
+    PositionUpsert position_upsert = 10;
+    PositionDelete position_delete = 11;
+    VenueUpsert venue_upsert = 12;
+    CurveUpsert curve_upsert = 13;
+    Correction correction = 14;
+  }
+}
+
+message PositionUpsert {
+  BookPosition position = 1;
+}
+
+message PositionDelete {
+  string position_id = 1;
+}
+
+message VenueUpsert {
+  LiquidityVenue venue = 1;
+}
+
+message CurveUpsert {
+  string currency = 1;
+  repeated YieldCurvePoint points = 2;
+}
+
+message Correction {
+  string replaces_event_id = 1;
+  EventEnvelope replacement = 2;
+}
+
+message BookPosition {
+  string id = 1;
+  string name = 2;
+  AccountingBook book = 3;
+  PositionSide side = 4;
+  TradableType tradable_type = 5;
+  string currency = 6;
+  double notional = 7;
+  double book_value = 8;
+  double coupon_rate = 9;
+  double spread_bps = 10;
+  double maturity_years = 11;
+  double repricing_years = 12;
+  optional string pay_receive = 13;
+  optional double strike_or_barrier = 14;
+  HqlaTier hqla_tier = 15;
+  bool encumbered = 16;
+  double asf_weight = 17;
+  double rsf_weight = 18;
+  double lcr_runoff_or_inflow_pct = 19;
+  string source_ledger = 20;
+  uint64 source_sequence = 21;
+}
+
+message LiquidityVenue {
+  string id = 1;
+  string name = 2;
+  VenueType venue_type = 3;
+  string currency = 4;
+  double available_cash = 5;
+  double posted_initial_margin = 6;
+  double variation_margin_call = 7;
+  double pledged_collateral = 8;
+  double unencumbered_hqla = 9;
+  double haircut_pct = 10;
+  double intraday_buffer_min = 11;
+  int32 sweep_priority = 12;
+  string source_ledger = 13;
+  uint64 source_sequence = 14;
+}
+
+message YieldCurvePoint {
+  string tenor = 1;
+  double years = 2;
+  double rate_pct = 3;
+}
+
+message Snapshot {
+  BitemporalCoordinate coordinate = 1;
+  string snapshot_digest = 2;
+  repeated BookPosition positions = 3;
+  repeated LiquidityVenue venues = 4;
+  map<string, YieldCurve> curves = 5;
+}
+
+message YieldCurve {
+  repeated YieldCurvePoint points = 1;
+}
+
+enum AccountingBook {
+  ACCOUNTING_BOOK_UNSPECIFIED = 0;
+  ACCOUNTING_BOOK_HTM = 1;
+  ACCOUNTING_BOOK_AFS = 2;
+  ACCOUNTING_BOOK_FVTPL = 3;
+  ACCOUNTING_BOOK_HEDGE = 4;
+  ACCOUNTING_BOOK_BANKING = 5;
+}
+
+enum PositionSide {
+  POSITION_SIDE_UNSPECIFIED = 0;
+  POSITION_SIDE_ASSET = 1;
+  POSITION_SIDE_LIABILITY = 2;
+  POSITION_SIDE_DERIVATIVE = 3;
+}
+
+enum TradableType {
+  TRADABLE_TYPE_UNSPECIFIED = 0;
+  TRADABLE_TYPE_FIXED_LOAN = 1;
+  TRADABLE_TYPE_FLOATING_LOAN = 2;
+  TRADABLE_TYPE_TREASURY_BOND = 3;
+  TRADABLE_TYPE_MORTGAGE_MBS = 4;
+  TRADABLE_TYPE_NMD = 5;
+  TRADABLE_TYPE_TERM_CD = 6;
+  TRADABLE_TYPE_REPO = 7;
+  TRADABLE_TYPE_REVERSE_REPO = 8;
+  TRADABLE_TYPE_IR_SWAP = 9;
+  TRADABLE_TYPE_CROSS_CURRENCY_SWAP = 10;
+  TRADABLE_TYPE_EXOTIC_CAP_FLOOR = 11;
+  TRADABLE_TYPE_STRUCTURED_NOTE = 12;
+}
+
+enum HqlaTier {
+  HQLA_TIER_UNSPECIFIED = 0;
+  HQLA_TIER_LEVEL_1 = 1;
+  HQLA_TIER_LEVEL_2A = 2;
+  HQLA_TIER_LEVEL_2B = 3;
+  HQLA_TIER_NON_HQLA = 4;
+}
+
+enum VenueType {
+  VENUE_TYPE_UNSPECIFIED = 0;
+  VENUE_TYPE_CENTRAL_BANK = 1;
+  VENUE_TYPE_NOSTRO_BANK = 2;
+  VENUE_TYPE_EXCHANGE_CCP = 3;
+  VENUE_TYPE_PRIME_BROKER = 4;
+}
+
